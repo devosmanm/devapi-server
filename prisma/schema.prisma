@@ -1,0 +1,307 @@
+// Data model for DevAPI Studio, Phase 1: identity and workspace ownership.
+// See docs/architecture.md section 7 for the design.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum WorkspaceRole {
+  OWNER
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  // Always stored lowercase. A CHECK constraint in the init migration enforces this.
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions          Session[]
+  requestRuns       RequestRun[]
+  specRevisions     SpecRevision[]
+  memberships       WorkspaceMember[]
+  createdWorkspaces Workspace[]
+}
+
+model Session {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  // SHA-256 of the random session token. The raw token only exists in the browser cookie.
+  tokenHash  String   @unique
+  // Absolute expiry: the session always ends here, however active the user is.
+  expiresAt  DateTime
+  // Idle expiry: the session also ends after a period with no requests (see SESSION_IDLE_MINUTES).
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Workspace {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String
+  createdById String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  // Restrict: a user who created a workspace cannot be deleted until the workspace is handled.
+  // Account deletion is an open product decision (see docs/tasks.md).
+  createdBy             User                   @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  members               WorkspaceMember[]
+  collections           Collection[]
+  requestRuns           RequestRun[]
+  environments          Environment[]
+  documentationProjects DocumentationProject[]
+
+  @@index([createdById])
+}
+
+model WorkspaceMember {
+  id          String        @id @default(uuid()) @db.Uuid
+  workspaceId String        @db.Uuid
+  userId      String        @db.Uuid
+  role        WorkspaceRole @default(OWNER)
+  createdAt   DateTime      @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 2: collections, folders and saved requests.
+// Ownership always flows through the collection: request/folder -> collection -> workspace.
+// ---------------------------------------------------------------------------------------------
+
+enum HttpMethod {
+  GET
+  POST
+  PUT
+  PATCH
+  DELETE
+  HEAD
+  OPTIONS
+}
+
+model Collection {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @db.Uuid
+  name        String
+  description String?
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  folders   Folder[]
+  requests  SavedRequest[]
+
+  @@index([workspaceId, sortOrder])
+}
+
+model Folder {
+  id             String   @id @default(uuid()) @db.Uuid
+  collectionId   String   @db.Uuid
+  // Null means the folder sits directly inside the collection.
+  parentFolderId String?  @db.Uuid
+  name           String
+  sortOrder      Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  collection Collection     @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  parent     Folder?        @relation("FolderTree", fields: [parentFolderId], references: [id], onDelete: Cascade)
+  children   Folder[]       @relation("FolderTree")
+  requests   SavedRequest[]
+
+  @@index([collectionId, parentFolderId])
+  @@index([parentFolderId])
+}
+
+model SavedRequest {
+  id           String     @id @default(uuid()) @db.Uuid
+  collectionId String     @db.Uuid
+  // Null means the request sits directly inside the collection.
+  folderId     String?    @db.Uuid
+  name         String
+  method       HttpMethod @default(GET)
+  // May contain {{variables}}. Credentials in the URL are rejected by the service.
+  urlTemplate  String     @default("")
+  description  String?
+  // Headers, query params, body and timeout. Never holds plaintext credentials (see requests module).
+  configJson   Json       @default("{}")
+  sortOrder    Int        @default(0)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  collection Collection      @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  folder     Folder?         @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  runs       RequestRun[]
+  assertions TestAssertion[]
+
+  @@index([collectionId, folderId])
+  @@index([folderId])
+}
+
+enum RunOutcome {
+  RESPONSE
+  TRANSPORT_ERROR
+}
+
+// One row per executed request (Phase 5). Sanitized by construction: it has NO column for headers,
+// bodies or query strings, so a credential cannot be stored here by mistake. The URL holds origin
+// and path only. See docs/architecture.md and the history module.
+model RequestRun {
+  id             String     @id @default(uuid()) @db.Uuid
+  workspaceId    String     @db.Uuid
+  createdById    String     @db.Uuid
+  // Null once the saved request is deleted (the run stays, as a record of what was sent).
+  savedRequestId String?    @db.Uuid
+  // Name of the saved request at the time of the run; empty for an unsaved request.
+  requestName    String     @default("")
+  method         HttpMethod
+  // Origin and path only (no query string, no credentials, no fragment).
+  url            String
+  outcome        RunOutcome
+  // Set only when outcome is RESPONSE.
+  statusCode     Int?
+  durationMs     Int
+  responseBytes  Int?
+  bodyTruncated  Boolean    @default(false)
+  // Set only when outcome is TRANSPORT_ERROR (a stable code such as DNS_FAILED, never raw text).
+  errorCode      String?
+  redirectCount  Int        @default(0)
+  createdAt      DateTime   @default(now())
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdBy    User          @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  savedRequest SavedRequest? @relation(fields: [savedRequestId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdById, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([savedRequestId])
+  @@index([createdById])
+}
+
+// A named set of variables for a workspace, such as Local or Staging (Phase 6).
+model Environment {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @db.Uuid
+  name        String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  variables EnvironmentVariable[]
+
+  // Names are unique per workspace ignoring case: a hand-written index on lower("name")
+  // in the migration (Prisma cannot express it).
+  @@index([workspaceId])
+}
+
+// A secret variable keeps NO readable value: "value" is empty and "secretEnvelope" holds the
+// AES-256-GCM envelope (see docs/secrets-management.md). A plain variable has no envelope.
+model EnvironmentVariable {
+  id             String   @id @default(uuid()) @db.Uuid
+  environmentId  String   @db.Uuid
+  key            String
+  value          String   @default("")
+  isSecret       Boolean  @default(false)
+  secretEnvelope Json?
+  sortOrder      Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  environment Environment @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+
+  @@unique([environmentId, key])
+}
+
+enum SourceFormat {
+  JSON
+  YAML
+}
+
+// A documentation project owns a series of OpenAPI 3.1 documents (Phase 7).
+model DocumentationProject {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @db.Uuid
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  revisions SpecRevision[]
+
+  @@index([workspaceId])
+}
+
+// One immutable, validated OpenAPI document. A new import is a new revision; nothing edits one.
+model SpecRevision {
+  id             String       @id @default(uuid()) @db.Uuid
+  projectId      String       @db.Uuid
+  version        Int
+  openapiVersion String
+  title          String
+  sourceFormat   SourceFormat
+  sizeBytes      Int
+  // The parsed, validated document. Untrusted text: never rendered as HTML, never executed.
+  documentJson   Json
+  createdById    String       @db.Uuid
+  createdAt      DateTime     @default(now())
+
+  project   DocumentationProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy User                 @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([projectId, version])
+  @@index([createdById])
+}
+
+enum AssertionType {
+  STATUS
+  DURATION
+  BODY_CONTAINS
+  JSON_PATH
+  HEADER
+}
+
+enum AssertionOperator {
+  EQUALS
+  NOT_EQUALS
+  LESS_THAN
+  CONTAINS
+  NOT_CONTAINS
+  EXISTS
+  NOT_EXISTS
+}
+
+// A declarative check on a saved request's response (Phase 8). Data only: nothing here is ever
+// executed as code. Which type may use which operator is enforced by CHECK constraints.
+model TestAssertion {
+  id             String            @id @default(uuid()) @db.Uuid
+  savedRequestId String            @db.Uuid
+  sortOrder      Int               @default(0)
+  type           AssertionType
+  operator       AssertionOperator
+  // A JSON path for JSON_PATH, a header name for HEADER, empty otherwise.
+  target         String            @default("")
+  // A JSON scalar (string, number, boolean or null); absent for EXISTS and NOT_EXISTS.
+  expectedValue  Json?
+  enabled        Boolean           @default(true)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  savedRequest SavedRequest @relation(fields: [savedRequestId], references: [id], onDelete: Cascade)
+
+  @@index([savedRequestId, sortOrder])
+}
