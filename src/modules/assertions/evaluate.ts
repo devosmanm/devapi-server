@@ -1,6 +1,6 @@
 import { isRedactedHeaderName } from '../../shared/sensitive-names.js';
 import type { ExecutionResultDto } from '../execution/index.js';
-import { lookupPath, parseJsonPath } from './json-path.js';
+import { lookupPath, parseJsonPath } from '../../shared/json-path.js';
 import type {
   AssertionDto,
   AssertionResult,

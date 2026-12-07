@@ -79,6 +79,10 @@ export function createRequestRow(db: Db, data: NewRequestRow) {
   return db.savedRequest.create({ data, select: requestFields });
 }
 
+export function createRequestRows(db: Db, data: NewRequestRow[]) {
+  return db.savedRequest.createMany({ data });
+}
+
 export type RequestChanges = Partial<NewRequestRow>;
 
 export function updateRequestRow(db: Db, requestId: string, data: RequestChanges) {

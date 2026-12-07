@@ -43,8 +43,20 @@ function newSession(now: Date) {
   };
 }
 
-function toUserDto(user: { id: string; email: string; createdAt: Date }): UserDto {
-  return { id: user.id, email: user.email, createdAt: user.createdAt.toISOString() };
+function toUserDto(user: {
+  id: string;
+  email: string;
+  emailVerifiedAt: Date | null;
+  twoFactorEnabledAt: Date | null;
+  createdAt: Date;
+}): UserDto {
+  return {
+    id: user.id,
+    email: user.email,
+    emailVerified: user.emailVerifiedAt !== null,
+    twoFactorEnabled: user.twoFactorEnabledAt !== null,
+    createdAt: user.createdAt.toISOString(),
+  };
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -86,10 +98,8 @@ export async function registerUser(
   }
 }
 
-export async function loginUser(
-  input: LoginInput,
-  previousToken?: string,
-): Promise<{ user: UserDto; session: IssuedSession }> {
+/** The first step of signing in. No session is made here. */
+export async function checkCredentials(input: LoginInput) {
   const found = await findUserWithPasswordByEmail(input.email);
 
   // Same error, and similar timing, for "no such email" and "wrong password".
@@ -100,19 +110,25 @@ export async function loginUser(
   if (!(await verifyPassword(found.passwordHash, input.password))) {
     throw new AppError(401, 'UNAUTHENTICATED', 'Invalid email or password.');
   }
+  return { id: found.id, email: found.email, twoStep: found.twoFactorEnabledAt !== null };
+}
+
+/** Called once every required step has passed. */
+export async function startSession(
+  userId: string,
+  previousToken?: string,
+): Promise<{ user: UserDto; session: IssuedSession }> {
+  const user = await findUserById(userId);
+  if (!user) throw new AppError(401, 'UNAUTHENTICATED', 'Authentication required.');
 
   const now = new Date();
   const session = newSession(now);
-  await deleteExpiredSessionsForUser(found.id, now, new Date(now.getTime() - idleLimitMs()));
-  await createSession({
-    userId: found.id,
-    tokenHash: session.tokenHash,
-    expiresAt: session.expiresAt,
-  });
+  await deleteExpiredSessionsForUser(userId, now, new Date(now.getTime() - idleLimitMs()));
+  await createSession({ userId, tokenHash: session.tokenHash, expiresAt: session.expiresAt });
   if (previousToken) await logoutSession(previousToken);
 
   return {
-    user: toUserDto(found),
+    user: toUserDto(user),
     session: { token: session.token, expiresAt: session.expiresAt },
   };
 }
@@ -161,7 +177,11 @@ export async function authenticateSessionToken(token: string): Promise<SessionId
   if (now - session.lastSeenAt.getTime() > TOUCH_INTERVAL_MS) {
     await touchSession(session.id, new Date(now));
   }
-  return { userId: session.userId, sessionId: session.id };
+  return {
+    userId: session.userId,
+    sessionId: session.id,
+    emailVerified: session.user.emailVerifiedAt !== null,
+  };
 }
 
 export async function getCurrentUser(userId: string) {

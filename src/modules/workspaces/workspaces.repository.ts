@@ -1,4 +1,4 @@
-import { prisma } from '../../infrastructure/database/prisma.js';
+import { prisma, type Db } from '../../infrastructure/database/prisma.js';
 
 const memberWorkspaceSelect = {
   role: true,
@@ -22,6 +22,18 @@ export function updateWorkspaceName(workspaceId: string, name: string) {
     data: { name },
     select: { id: true },
   });
+}
+
+/** How many people other than this one belong to the workspaces this person created. */
+export function countOtherMembers(db: Db, userId: string) {
+  return db.workspaceMember.count({
+    where: { userId: { not: userId }, workspace: { createdById: userId } },
+  });
+}
+
+/** Everything inside goes with each workspace (database cascades). */
+export function deleteWorkspaceRowsCreatedBy(db: Db, userId: string) {
+  return db.workspace.deleteMany({ where: { createdById: userId } });
 }
 
 /** Returns null when the workspace does not exist OR the user is not a member of it. */

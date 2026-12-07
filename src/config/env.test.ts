@@ -38,6 +38,95 @@ describe('parseEnv', () => {
     );
   });
 
+  it('sends mail to a folder in development, and nowhere elsewhere, unless told otherwise', () => {
+    expect(parseEnv({ ...VALID, NODE_ENV: 'development' }).EMAIL_PROVIDER).toBe('file');
+    expect(parseEnv({ ...VALID, NODE_ENV: 'test' }).EMAIL_PROVIDER).toBe('none');
+    const production = parseEnv({ ...VALID, NODE_ENV: 'production' });
+    expect(production.EMAIL_PROVIDER).toBe('none');
+    expect(production.REQUIRE_VERIFIED_EMAIL).toBe(false);
+  });
+
+  it('requires a confirmed address by default once real mail is configured', () => {
+    const gmail = {
+      ...VALID,
+      NODE_ENV: 'production',
+      EMAIL_PROVIDER: 'smtp',
+      SMTP_USER: 'app@gmail.com',
+      SMTP_PASSWORD: 'abcd efgh ijkl mnop',
+    };
+    expect(parseEnv(gmail).REQUIRE_VERIFIED_EMAIL).toBe(true);
+    expect(parseEnv({ ...gmail, REQUIRE_VERIFIED_EMAIL: 'false' }).REQUIRE_VERIFIED_EMAIL).toBe(
+      false,
+    );
+  });
+
+  it('needs only the Gmail address and app password to send through Gmail', () => {
+    const env = parseEnv({
+      ...VALID,
+      NODE_ENV: 'production',
+      EMAIL_PROVIDER: 'smtp',
+      SMTP_USER: 'app@gmail.com',
+      SMTP_PASSWORD: 'abcd efgh ijkl mnop',
+    });
+    expect(env.SMTP_HOST).toBe('smtp.gmail.com');
+    expect(env.SMTP_PORT).toBe(465);
+    // Google shows the app password with spaces.
+    expect(env.SMTP_PASSWORD).toBe('abcdefghijklmnop');
+    expect(env.REQUIRE_VERIFIED_EMAIL).toBe(true);
+    // Another provider's password is left exactly as written.
+    expect(
+      parseEnv({
+        ...VALID,
+        EMAIL_PROVIDER: 'smtp',
+        SMTP_HOST: 'mail.example.com',
+        SMTP_USER: 'a@example.com',
+        SMTP_PASSWORD: 'with space',
+      }).SMTP_PASSWORD,
+    ).toBe('with space');
+  });
+
+  it('refuses incomplete mail-account settings without repeating the password', () => {
+    expect(() => parseEnv({ ...VALID, EMAIL_PROVIDER: 'smtp' })).toThrowError(/SMTP_USER/);
+    try {
+      parseEnv({ ...VALID, EMAIL_PROVIDER: 'smtp', SMTP_PASSWORD: 'VERY-SECRET-PASSWORD' });
+      throw new Error('expected a refusal');
+    } catch (error) {
+      expect((error as Error).message).toMatch(/SMTP_USER/);
+      expect((error as Error).message).not.toContain('VERY-SECRET-PASSWORD');
+    }
+  });
+
+  it('treats email lines left empty as not set', () => {
+    const env = parseEnv({
+      ...VALID,
+      EMAIL_PROVIDER: 'file',
+      EMAIL_FROM: '',
+      SMTP_USER: '',
+      SMTP_PASSWORD: '  ',
+      SMTP_HOST: '',
+      SMTP_PORT: '',
+    });
+    expect(env.SMTP_USER).toBeUndefined();
+    expect(env.SMTP_PASSWORD).toBeUndefined();
+    expect(env.SMTP_HOST).toBe('smtp.gmail.com');
+    expect(env.SMTP_PORT).toBe(465);
+    // Empty lines do not satisfy a provider that needs them.
+    expect(() =>
+      parseEnv({ ...VALID, EMAIL_PROVIDER: 'smtp', SMTP_USER: '', SMTP_PASSWORD: '' }),
+    ).toThrowError(/SMTP_USER/);
+  });
+
+  it('refuses email settings that cannot work', () => {
+    expect(() =>
+      parseEnv({ ...VALID, NODE_ENV: 'production', EMAIL_PROVIDER: 'file' }),
+    ).toThrowError(/development only/);
+    // Only the providers this app has.
+    expect(() => parseEnv({ ...VALID, EMAIL_PROVIDER: 'resend' })).toThrowError(/EMAIL_PROVIDER/);
+    expect(() =>
+      parseEnv({ ...VALID, EMAIL_PROVIDER: 'none', REQUIRE_VERIFIED_EMAIL: 'true' }),
+    ).toThrowError(/cannot be confirmed/);
+  });
+
   it('fails fast, listing every problem', () => {
     expect(() => parseEnv({ PORT: 'abc', LOG_LEVEL: 'loud' })).toThrowError(
       /APP_ORIGIN[\s\S]*DATABASE_URL[\s\S]*PORT|PORT[\s\S]*APP_ORIGIN/,

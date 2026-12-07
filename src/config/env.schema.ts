@@ -12,6 +12,22 @@ import {
 } from '../shared/limits.js';
 import { DEFAULT_ALLOWED_PORTS, parsePortList } from '../shared/ports.js';
 
+/** A line left empty in a settings file ("SMTP_USER=") means the same as no line at all. */
+const blankIsUnset = <T extends z.ZodType>(schema: T) =>
+  z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    schema,
+  );
+
+type EmailProvider = 'none' | 'file' | 'smtp';
+
+const emailProvider = (values: {
+  EMAIL_PROVIDER?: EmailProvider | undefined;
+  NODE_ENV: string;
+}): EmailProvider => values.EMAIL_PROVIDER ?? (values.NODE_ENV === 'development' ? 'file' : 'none');
+
+const sendsRealMail = (provider: EmailProvider) => provider === 'smtp';
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -33,6 +49,38 @@ export const envSchema = z
     SESSION_IDLE_MINUTES: z.coerce.number().int().min(1).max(1440).default(30),
     /** Max login/register attempts per IP per 15 minutes. */
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
+    /** Max wrong passwords for one email per 15 minutes, from any number of addresses. */
+    AUTH_ACCOUNT_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
+    /**
+     * How many proxies (the host's go-betweens) stand in front of this server, so the visitor's own
+     * address can be read. 0 when none. Too high lets a visitor fake their address.
+     */
+    TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
+
+    // ---- Email (password reset and address confirmation) ----------------------------------
+    /**
+     * How mail is sent. "smtp" signs in to a mail account (Gmail by default). "file" writes each
+     * message to a local folder, for development only. "none" turns the features that need mail
+     * off. If unset: "file" in development, "none" otherwise.
+     */
+    EMAIL_PROVIDER: z.enum(['none', 'file', 'smtp']).optional(),
+    /** For "smtp". */
+    SMTP_HOST: blankIsUnset(z.string().trim().min(1).max(253).default('smtp.gmail.com')),
+    /** For "smtp": 465 is encrypted from the start; other ports must upgrade (usually 587). */
+    SMTP_PORT: blankIsUnset(z.coerce.number().int().min(1).max(65535).default(465)),
+    /** For "smtp": the account to sign in as, such as the Gmail address. */
+    SMTP_USER: blankIsUnset(z.string().trim().min(1).max(254).optional()),
+    /** For "smtp": for Gmail an "app password". A secret: keep it out of Git and logs. */
+    SMTP_PASSWORD: blankIsUnset(z.string().min(1).max(500).optional()),
+    /** For "smtp": the sender, such as "DevAPI Studio <no-reply@example.com>". Default: SMTP_USER. */
+    EMAIL_FROM: blankIsUnset(z.string().trim().min(3).max(200).optional()),
+    /** Where "file" writes messages. */
+    EMAIL_OUTBOX_DIR: z.string().min(1).default('.outbox'),
+    /**
+     * Must an address be confirmed before the app can be used at all? If unset: yes with "smtp"
+     * (real mail), no otherwise.
+     */
+    REQUIRE_VERIFIED_EMAIL: z.enum(['true', 'false']).optional(),
 
     // ---- Secrets (see docs/secrets-management.md) -----------------------------------------
     /**
@@ -122,6 +170,40 @@ export const envSchema = z
       }
     }
 
+    const provider = emailProvider(values);
+    if (provider === 'file' && values.NODE_ENV === 'production') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['EMAIL_PROVIDER'],
+        message: 'EMAIL_PROVIDER "file" is for development only.',
+      });
+    }
+    if (provider === 'smtp') {
+      for (const name of ['SMTP_USER', 'SMTP_PASSWORD'] as const) {
+        if (!values[name]) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [name],
+            message: `${name} is required when EMAIL_PROVIDER is "smtp".`,
+          });
+        }
+      }
+      if (values.SMTP_USER && !values.SMTP_USER.includes('@') && !values.EMAIL_FROM) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['EMAIL_FROM'],
+          message: 'EMAIL_FROM is required when SMTP_USER is not an email address.',
+        });
+      }
+    }
+    if (provider === 'none' && values.REQUIRE_VERIFIED_EMAIL === 'true') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['REQUIRE_VERIFIED_EMAIL'],
+        message: 'Addresses cannot be confirmed without an EMAIL_PROVIDER.',
+      });
+    }
+
     const ports = parsePortList(values.EXECUTION_ALLOWED_PORTS);
     if (!ports.ok) {
       for (const problem of ports.problems) {
@@ -141,6 +223,16 @@ export const envSchema = z
     const ports = parsePortList(values.EXECUTION_ALLOWED_PORTS);
     return {
       ...values,
+      EMAIL_PROVIDER: emailProvider(values),
+      // Google shows app passwords in groups of four; the spaces are not part of it.
+      SMTP_PASSWORD:
+        values.SMTP_HOST === 'smtp.gmail.com'
+          ? values.SMTP_PASSWORD?.replace(/\s+/g, '')
+          : values.SMTP_PASSWORD,
+      REQUIRE_VERIFIED_EMAIL:
+        values.REQUIRE_VERIFIED_EMAIL === undefined
+          ? sendsRealMail(emailProvider(values))
+          : values.REQUIRE_VERIFIED_EMAIL === 'true',
       EXECUTION_ENABLED:
         values.EXECUTION_ENABLED === undefined
           ? values.NODE_ENV !== 'production'

@@ -8,6 +8,8 @@ export type ErrorCode =
   | 'LIMIT_EXCEEDED'
   | 'PAYLOAD_TOO_LARGE'
   | 'EXECUTION_DISABLED'
+  | 'EMAIL_UNAVAILABLE'
+  | 'EMAIL_NOT_VERIFIED'
   | 'INTERNAL_ERROR';
 
 export type FieldError = { field: string; message: string };

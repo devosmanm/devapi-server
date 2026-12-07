@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MAX_ASSERTION_TEXT_LENGTH, MAX_ASSERTIONS_PER_REQUEST } from '../../shared/limits.js';
-import { parseJsonPath } from './json-path.js';
+import { parseJsonPath } from '../../shared/json-path.js';
 
 // strictObject everywhere: unknown fields are rejected. Every assertion is one of five fixed
 // shapes with a fixed operator list: there is nowhere to put an expression or a script.

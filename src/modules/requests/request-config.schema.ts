@@ -1,11 +1,14 @@
 import { z } from 'zod';
 import { secretEnvelopeSchema } from '../../infrastructure/crypto/secrets.js';
 import {
+  MAX_EXTRACTIONS_PER_REQUEST,
   MAX_HEADERS,
   MAX_QUERY_PARAMS,
   MAX_REQUEST_BODY_BYTES,
   MAX_TIMEOUT_MS,
 } from '../../shared/limits.js';
+import { parseJsonPath } from '../../shared/json-path.js';
+import { VARIABLE_NAME } from '../../shared/variables.js';
 import { isLiteralSecretValue, isSensitiveQueryName } from './sensitive-values.js';
 
 const SECRET_HINT = 'Use a variable such as {{apiToken}} instead of typing the secret value here.';
@@ -71,6 +74,59 @@ export const authSchema = z.discriminatedUnion('type', [
 ]);
 export type ApiAuth = z.infer<typeof authSchema>;
 
+// RFC 9110 header-name characters.
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+const extractVariable = z
+  .string()
+  .trim()
+  .regex(VARIABLE_NAME, 'Use letters, digits, _ . and -, starting with a letter or _.');
+
+/**
+ * "Save a value from the response": after a send with an environment selected, the server copies
+ * one value (a JSON field or a header) into a variable of that environment, so the next request
+ * can use it as {{name}}. Data only: a path names one place, nothing is computed or executed.
+ * A secret one is stored encrypted, like any secret variable.
+ */
+export const extractRuleSchema = z.discriminatedUnion('from', [
+  z.strictObject({
+    from: z.literal('jsonPath'),
+    path: z.string().min(1).max(200),
+    variable: extractVariable,
+    secret: z.boolean(),
+  }),
+  z.strictObject({
+    from: z.literal('header'),
+    name: z.string().trim().min(1).max(100).regex(HEADER_NAME, 'This is not a valid header name.'),
+    variable: extractVariable,
+    secret: z.boolean(),
+  }),
+]);
+export type ExtractRule = z.infer<typeof extractRuleSchema>;
+
+const extractListSchema = z
+  .array(extractRuleSchema)
+  .max(MAX_EXTRACTIONS_PER_REQUEST)
+  .superRefine((rules, ctx) => {
+    const seen = new Set<string>();
+    rules.forEach((rule, index) => {
+      if (seen.has(rule.variable)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [index, 'variable'],
+          message: 'Two rows save to the same variable.',
+        });
+      }
+      seen.add(rule.variable);
+      if (rule.from === 'jsonPath') {
+        const parsed = parseJsonPath(rule.path);
+        if (!parsed.ok) {
+          ctx.addIssue({ code: 'custom', path: [index, 'path'], message: parsed.message });
+        }
+      }
+    });
+  });
+
 /**
  * The shape of a request's configuration, with no storage rules. Used for sending a request.
  * strictObject: any extra field is rejected rather than ignored. `auth` is the one structured
@@ -82,6 +138,7 @@ export const requestConfigShapeSchema = z.strictObject({
   body: bodySchema.default({ type: 'none' }),
   auth: authSchema.optional(),
   timeoutMs: z.number().int().min(100).max(MAX_TIMEOUT_MS).optional(),
+  extract: extractListSchema.optional(),
 });
 
 /**
@@ -158,6 +215,7 @@ export const storedConfigSchema = z.strictObject({
   body: bodySchema.default({ type: 'none' }),
   auth: storedAuthSchema.optional(),
   timeoutMs: z.number().int().min(100).max(MAX_TIMEOUT_MS).optional(),
+  extract: extractListSchema.optional(),
 });
 export type StoredConfig = z.infer<typeof storedConfigSchema>;
 

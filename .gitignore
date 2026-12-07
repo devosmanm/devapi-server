@@ -14,3 +14,6 @@ Thumbs.db
 
 # Generated Prisma client (created by npm run db:generate)
 src/generated/
+
+# Mail written by EMAIL_PROVIDER=file (it holds working one-time links)
+.outbox/

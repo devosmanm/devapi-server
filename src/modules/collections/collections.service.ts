@@ -6,7 +6,10 @@ import {
 } from '../../infrastructure/database/prisma.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import { buildCollectionTree } from './collection-tree.js';
-import { MAX_COLLECTIONS_PER_WORKSPACE } from './collections.constants.js';
+import {
+  MAX_COLLECTIONS_PER_WORKSPACE,
+  MAX_FOLDERS_PER_COLLECTION,
+} from './collections.constants.js';
 import {
   countCollections,
   createCollectionRow,
@@ -20,7 +23,7 @@ import {
 } from './collections.repository.js';
 import type { CreateCollectionInput, UpdateCollectionInput } from './collections.schema.js';
 import type { CollectionDto, CollectionNodeDto } from './collections.types.js';
-import { findFolderInCollection } from './folders.repository.js';
+import { createFolderRows, findFolderInCollection } from './folders.repository.js';
 
 type CollectionRow = NonNullable<Awaited<ReturnType<typeof findCollectionInWorkspace>>>;
 
@@ -47,28 +50,65 @@ export async function listCollectionTree(workspaceId: string): Promise<Collectio
   return buildCollectionTree(collections, folders, requests);
 }
 
+/** Creates a collection inside the caller's transaction, enforcing the workspace limit. */
+export async function insertCollection(
+  tx: Db,
+  workspaceId: string,
+  input: CreateCollectionInput,
+): Promise<CollectionDto> {
+  // Lock the workspace so two simultaneous creates cannot both slip under the limit.
+  await lockWorkspaceRow(tx, workspaceId);
+  if ((await countCollections(tx, workspaceId)) >= MAX_COLLECTIONS_PER_WORKSPACE) {
+    throw new AppError(
+      422,
+      'LIMIT_EXCEEDED',
+      `A workspace can have at most ${MAX_COLLECTIONS_PER_WORKSPACE} collections.`,
+    );
+  }
+  const row = await createCollectionRow(tx, {
+    workspaceId,
+    name: input.name,
+    description: input.description ?? null,
+    sortOrder: await nextCollectionSortOrder(tx, workspaceId),
+  });
+  return toCollectionDto(row);
+}
+
 export async function createCollection(
   workspaceId: string,
   input: CreateCollectionInput,
 ): Promise<CollectionDto> {
-  return prisma.$transaction(async (tx) => {
-    // Lock the workspace so two simultaneous creates cannot both slip under the limit.
-    await lockWorkspaceRow(tx, workspaceId);
-    if ((await countCollections(tx, workspaceId)) >= MAX_COLLECTIONS_PER_WORKSPACE) {
-      throw new AppError(
-        422,
-        'LIMIT_EXCEEDED',
-        `A workspace can have at most ${MAX_COLLECTIONS_PER_WORKSPACE} collections.`,
-      );
-    }
-    const row = await createCollectionRow(tx, {
-      workspaceId,
-      name: input.name,
-      description: input.description ?? null,
-      sortOrder: await nextCollectionSortOrder(tx, workspaceId),
-    });
-    return toCollectionDto(row);
-  }, TRANSACTION_OPTIONS);
+  return prisma.$transaction((tx) => insertCollection(tx, workspaceId, input), TRANSACTION_OPTIONS);
+}
+
+export type ImportedFolder = {
+  id: string;
+  parentFolderId: string | null;
+  name: string;
+  sortOrder: number;
+};
+
+/**
+ * Saves a whole folder tree into a collection created in the SAME transaction (an import). Parents
+ * come before their children in the list; the caller keeps the depth within the limit.
+ */
+export async function insertImportedFolders(
+  tx: Db,
+  collectionId: string,
+  folders: readonly ImportedFolder[],
+): Promise<void> {
+  if (folders.length > MAX_FOLDERS_PER_COLLECTION) {
+    throw new AppError(
+      422,
+      'LIMIT_EXCEEDED',
+      `A collection can have at most ${MAX_FOLDERS_PER_COLLECTION} folders.`,
+    );
+  }
+  if (folders.length === 0) return;
+  await createFolderRows(
+    tx,
+    folders.map((folder) => ({ ...folder, collectionId })),
+  );
 }
 
 export async function getCollection(

@@ -15,18 +15,47 @@ enum WorkspaceRole {
 }
 
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
+  id                 String    @id @default(uuid()) @db.Uuid
   // Always stored lowercase. A CHECK constraint in the init migration enforces this.
-  email        String   @unique
-  passwordHash String
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  email              String    @unique
+  passwordHash       String
+  // Null until the person has shown they can read mail sent to this address.
+  emailVerifiedAt    DateTime?
+  // Set while two-step sign-in is switched on.
+  twoFactorEnabledAt DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   sessions          Session[]
   requestRuns       RequestRun[]
   specRevisions     SpecRevision[]
   memberships       WorkspaceMember[]
   createdWorkspaces Workspace[]
+  accountTokens     AccountToken[]
+  signInChallenges  SignInChallenge[]
+  recoveryCodes     RecoveryCode[]
+}
+
+enum AccountTokenPurpose {
+  PASSWORD_RESET
+  EMAIL_VERIFICATION
+}
+
+// A one-time link sent by email. Only the SHA-256 of its token is stored, so reading the database
+// does not give anyone a working link.
+model AccountToken {
+  id        String              @id @default(uuid()) @db.Uuid
+  userId    String              @db.Uuid
+  purpose   AccountTokenPurpose
+  tokenHash String              @unique
+  expiresAt DateTime
+  // Set when the link is used, or when a newer link replaces it.
+  usedAt    DateTime?
+  createdAt DateTime            @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, createdAt])
 }
 
 model Session {
@@ -304,4 +333,41 @@ model TestAssertion {
   savedRequest SavedRequest @relation(fields: [savedRequestId], references: [id], onDelete: Cascade)
 
   @@index([savedRequestId, sortOrder])
+}
+
+enum ChallengePurpose {
+  SIGN_IN
+  ENABLE
+}
+
+// A code waiting to be typed in. The database holds neither the code nor the token that goes
+// with it, only hashes.
+model SignInChallenge {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String           @db.Uuid
+  purpose   ChallengePurpose
+  tokenHash String           @unique
+  codeHash  String
+  attempts  Int              @default(0)
+  sends     Int              @default(1)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+// A backup code for two-step sign-in, stored as a hash. Each works once.
+model RecoveryCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, codeHash])
 }

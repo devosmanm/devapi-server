@@ -115,6 +115,9 @@ export function protectConfig(
     body: incoming.body,
     ...(auth ? { auth } : {}),
     ...(incoming.timeoutMs !== undefined ? { timeoutMs: incoming.timeoutMs } : {}),
+    ...(incoming.extract !== undefined && incoming.extract.length > 0
+      ? { extract: incoming.extract }
+      : {}),
   };
 }
 
@@ -126,6 +129,7 @@ export function exposeConfig(stored: StoredConfig): RequestConfig {
     body: stored.body,
     ...(auth ? { auth } : {}),
     ...(stored.timeoutMs !== undefined ? { timeoutMs: stored.timeoutMs } : {}),
+    ...(stored.extract !== undefined ? { extract: stored.extract } : {}),
   };
 }
 

@@ -1,5 +1,8 @@
+import type { Db } from '../../infrastructure/database/prisma.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import {
+  countOtherMembers,
+  deleteWorkspaceRowsCreatedBy,
   findMembership,
   findMembershipsByUserId,
   updateWorkspaceName,
@@ -53,4 +56,20 @@ export async function renameWorkspace(
   }
   await updateWorkspaceName(workspaceId, name);
   return requireWorkspaceMember(userId, workspaceId);
+}
+
+/**
+ * Deletes the workspaces a person created, with everything in them. Part of deleting an account,
+ * inside that transaction. Refused if anyone else belongs to one of them (not possible today),
+ * so one person can never delete another person's work.
+ */
+export async function deleteWorkspacesCreatedBy(tx: Db, userId: string): Promise<void> {
+  if ((await countOtherMembers(tx, userId)) > 0) {
+    throw new AppError(
+      409,
+      'CONFLICT',
+      'Other people use one of your workspaces, so the account cannot be deleted yet.',
+    );
+  }
+  await deleteWorkspaceRowsCreatedBy(tx, userId);
 }

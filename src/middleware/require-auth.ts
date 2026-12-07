@@ -10,6 +10,6 @@ export const requireAuth: RequestHandler = async (req, _res, next) => {
     next(new AppError(401, 'UNAUTHENTICATED', 'Authentication required.'));
     return;
   }
-  req.auth = { userId: session.userId, sessionId: session.sessionId };
+  req.auth = session;
   next();
 };

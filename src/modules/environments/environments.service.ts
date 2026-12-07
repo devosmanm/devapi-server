@@ -8,7 +8,10 @@ import {
   TRANSACTION_OPTIONS,
 } from '../../infrastructure/database/prisma.js';
 import { AppError, type FieldError } from '../../shared/errors/app-error.js';
-import { MAX_ENVIRONMENTS_PER_WORKSPACE } from '../../shared/limits.js';
+import {
+  MAX_ENVIRONMENTS_PER_WORKSPACE,
+  MAX_VARIABLES_PER_ENVIRONMENT,
+} from '../../shared/limits.js';
 import { SECRET_MASK } from '../../shared/secret-mask.js';
 import type { ResolvedVariables } from '../../shared/variables.js';
 import {
@@ -231,6 +234,59 @@ export async function deleteEnvironment(workspaceId: string, environmentId: stri
     if (!current) throw notFound();
     await deleteEnvironmentRow(tx, environmentId);
   }, TRANSACTION_OPTIONS);
+}
+
+/**
+ * Sets some variables of one environment to new values, keeping every other variable exactly as
+ * it is (a secret nobody touched is kept without being decrypted). Used to save a value taken
+ * from a response. A name that is not in the environment yet is added, unless the environment is
+ * full. One save at a time per environment, so a concurrent edit cannot be lost.
+ */
+export async function setVariableValues(
+  workspaceId: string,
+  environmentId: string,
+  entries: readonly { key: string; value: string; isSecret: boolean }[],
+): Promise<Map<string, 'saved' | 'limit' | 'failed'>> {
+  const outcome = new Map<string, 'saved' | 'limit' | 'failed'>();
+  await prisma.$transaction(async (tx) => {
+    if (!(await findEnvironmentInWorkspace(tx, workspaceId, environmentId))) throw notFound();
+    await lockEnvironmentRow(tx, environmentId);
+    const locked = await findEnvironmentInWorkspace(tx, workspaceId, environmentId);
+    if (!locked) throw notFound();
+
+    const wanted = new Map<string, { key: string; value: string; isSecret: boolean }>();
+    for (const entry of entries) {
+      // The mask text is reserved to mean "keep the stored secret", so it can never be a value.
+      if (entry.value === SECRET_MASK) outcome.set(entry.key, 'failed');
+      else wanted.set(entry.key, entry);
+    }
+
+    const incoming: VariableInput[] = locked.variables.map((row) => {
+      const entry = wanted.get(row.key);
+      if (entry) {
+        outcome.set(row.key, 'saved');
+        return { id: row.id, key: row.key, value: entry.value, isSecret: entry.isSecret };
+      }
+      return {
+        id: row.id,
+        key: row.key,
+        value: row.isSecret ? SECRET_MASK : row.value,
+        isSecret: row.isSecret,
+      };
+    });
+    for (const entry of wanted.values()) {
+      if (outcome.has(entry.key)) continue;
+      if (incoming.length >= MAX_VARIABLES_PER_ENVIRONMENT) {
+        outcome.set(entry.key, 'limit');
+        continue;
+      }
+      incoming.push({ key: entry.key, value: entry.value, isSecret: entry.isSecret });
+      outcome.set(entry.key, 'saved');
+    }
+    await replaceVariables(tx, environmentId, incoming, locked.variables);
+    await touchEnvironmentRow(tx, environmentId);
+  }, TRANSACTION_OPTIONS);
+  return outcome;
 }
 
 /**

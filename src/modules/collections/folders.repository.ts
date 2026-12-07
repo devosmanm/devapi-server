@@ -77,6 +77,19 @@ export function createFolderRow(
   return db.folder.create({ data, select: folderFields });
 }
 
+export function createFolderRows(
+  db: Db,
+  data: {
+    id: string;
+    collectionId: string;
+    parentFolderId: string | null;
+    name: string;
+    sortOrder: number;
+  }[],
+) {
+  return db.folder.createMany({ data });
+}
+
 export function updateFolderRow(
   db: Db,
   folderId: string,

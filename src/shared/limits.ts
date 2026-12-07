@@ -35,17 +35,14 @@ export const JSON_LIMIT_REQUESTS = '6mb';
 // 100 variables of up to 4096 characters, plus JSON overhead.
 export const JSON_LIMIT_ENVIRONMENTS = '1mb';
 
-// OpenAPI documentation (Phase 7). PROPOSED defaults.
-export const MAX_OPENAPI_BYTES = 2 * 1024 * 1024; // 2 MB of text
-export const MAX_DOC_PROJECTS_PER_WORKSPACE = 10;
-export const MAX_REVISIONS_PER_PROJECT = 20;
-export const OPENAPI_MAX_DEPTH = 100; // nesting levels in the parsed document
-export const OPENAPI_MAX_NODES = 300_000; // values in the parsed document
-export const YAML_MAX_ALIASES = 50; // YAML anchors reused, a guard against expansion bombs
-export const REPORT_MAX_ISSUES = 50; // per list in an import report
-// A 2 MB document inside a JSON string, plus overhead.
-export const JSON_LIMIT_DOCUMENTATION = '3mb';
-
 // Assertions (Phase 8). PROPOSED defaults.
 export const MAX_ASSERTIONS_PER_REQUEST = 50;
 export const MAX_ASSERTION_TEXT_LENGTH = 1000; // an expected text
+
+// Importing a Postman collection. PROPOSED defaults. The file may be up to 5 MB.
+export const JSON_LIMIT_IMPORT = '6mb';
+export const IMPORTS_PER_MINUTE = 10; // per user
+export const MAX_REPORTED_VARIABLES = 100;
+
+// Values saved from a response into an environment variable (declarative; no scripts).
+export const MAX_EXTRACTIONS_PER_REQUEST = 20;

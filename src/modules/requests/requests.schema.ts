@@ -54,6 +54,13 @@ export const createRequestSchema = z.strictObject({
   config: requestConfigSchema.default(DEFAULT_REQUEST_CONFIG),
 });
 
+/** Everything a new request holds apart from where it goes. Used when importing many at once. */
+export const requestContentSchema = createRequestSchema.omit({
+  collectionId: true,
+  folderId: true,
+});
+export type RequestContent = z.infer<typeof requestContentSchema>;
+
 export const updateRequestSchema = z
   .strictObject({
     name: nameSchema.optional(),

@@ -1,4 +1,5 @@
 import type { TransportError } from '../../infrastructure/http/transport-errors.js';
+import type { ExtractionDto } from './extract-values.js';
 
 export type ExecutionResponseDto = {
   statusCode: number;
@@ -26,4 +27,6 @@ export type ExecutionResultDto = {
   redirects: { statusCode: number; url: string }[];
   response?: ExecutionResponseDto;
   transportError?: TransportError;
+  /** What happened to each "save a value from the response" row, when the request has any. */
+  extractions?: ExtractionDto[];
 };

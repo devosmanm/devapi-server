@@ -26,6 +26,8 @@ export const REDACT_PATHS = [
   '*.secret',
   '*.envelope',
   'ENCRYPTION_KEY',
+  'SMTP_PASSWORD',
+  '*.SMTP_PASSWORD',
   '*.ENCRYPTION_KEY',
   '*.ENCRYPTION_OLD_KEYS',
   '*.encryptionKey',

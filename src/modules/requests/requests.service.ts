@@ -32,6 +32,7 @@ import {
 import {
   countRequestsInCollection,
   createRequestRow,
+  createRequestRows,
   deleteRequestRow,
   findRequestInWorkspace,
   listSiblingRequestIds,
@@ -42,6 +43,7 @@ import {
 } from './requests.repository.js';
 import type {
   CreateRequestInput,
+  RequestContent,
   SetRequestOrderInput,
   UpdateRequestInput,
 } from './requests.schema.js';
@@ -83,13 +85,16 @@ function toRequestDto(row: RequestRow): RequestDto {
   };
 }
 
+const tooManyRequests = () =>
+  new AppError(
+    422,
+    'LIMIT_EXCEEDED',
+    `A collection can have at most ${MAX_REQUESTS_PER_COLLECTION} requests.`,
+  );
+
 async function assertRoomForAnotherRequest(db: Db, collectionId: string): Promise<void> {
   if ((await countRequestsInCollection(db, collectionId)) >= MAX_REQUESTS_PER_COLLECTION) {
-    throw new AppError(
-      422,
-      'LIMIT_EXCEEDED',
-      `A collection can have at most ${MAX_REQUESTS_PER_COLLECTION} requests.`,
-    );
+    throw tooManyRequests();
   }
 }
 
@@ -118,6 +123,39 @@ export async function createRequest(
     });
     return toRequestDto(row);
   }, TRANSACTION_OPTIONS);
+}
+
+export type ImportedRequest = {
+  folderId: string | null;
+  sortOrder: number;
+  content: RequestContent;
+};
+
+/**
+ * Saves many requests into a collection that was created in the SAME transaction (an import), so
+ * nobody else can see it yet. The caller names only folders of that collection. Credentials are
+ * encrypted exactly as for a single new request.
+ */
+export async function insertImportedRequests(
+  tx: Db,
+  collectionId: string,
+  items: readonly ImportedRequest[],
+): Promise<void> {
+  if (items.length > MAX_REQUESTS_PER_COLLECTION) throw tooManyRequests();
+  if (items.length === 0) return;
+  await createRequestRows(
+    tx,
+    items.map(({ folderId, sortOrder, content }) => ({
+      collectionId,
+      folderId,
+      sortOrder,
+      name: content.name,
+      method: content.method,
+      urlTemplate: content.urlTemplate,
+      description: content.description ?? null,
+      configJson: toJsonValue(protectConfig(content.config, null, secrets)),
+    })),
+  );
 }
 
 export async function getRequest(workspaceId: string, requestId: string): Promise<RequestDto> {
@@ -270,6 +308,7 @@ export async function resolveExecutionSource(
       body: stored.body,
       ...optionalAuth(resolveStoredAuth(stored.auth, secrets)),
       ...(stored.timeoutMs !== undefined ? { timeoutMs: stored.timeoutMs } : {}),
+      ...(stored.extract !== undefined ? { extract: stored.extract } : {}),
     },
     savedRequest: { id: row.id, name: row.name },
   };
