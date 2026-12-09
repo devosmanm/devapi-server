@@ -20,14 +20,14 @@ const blankIsUnset = <T extends z.ZodType>(schema: T) =>
     schema,
   );
 
-type EmailProvider = 'none' | 'file' | 'smtp';
+type EmailProvider = 'none' | 'file' | 'smtp' | 'brevo';
 
 const emailProvider = (values: {
   EMAIL_PROVIDER?: EmailProvider | undefined;
   NODE_ENV: string;
 }): EmailProvider => values.EMAIL_PROVIDER ?? (values.NODE_ENV === 'development' ? 'file' : 'none');
 
-const sendsRealMail = (provider: EmailProvider) => provider === 'smtp';
+const sendsRealMail = (provider: EmailProvider) => provider === 'smtp' || provider === 'brevo';
 
 export const envSchema = z
   .object({
@@ -60,11 +60,12 @@ export const envSchema = z
 
     // ---- Email (password reset and address confirmation) ----------------------------------
     /**
-     * How mail is sent. "smtp" signs in to a mail account (Gmail by default). "file" writes each
-     * message to a local folder, for development only. "none" turns the features that need mail
-     * off. If unset: "file" in development, "none" otherwise.
+     * How mail is sent. "smtp" signs in to a mail account (Gmail by default). "brevo" sends over
+     * HTTPS through Brevo's web API, for hosts that block SMTP (such as Render's free plan). "file"
+     * writes each message to a local folder, for development only. "none" turns the features that
+     * need mail off. If unset: "file" in development, "none" otherwise.
      */
-    EMAIL_PROVIDER: z.enum(['none', 'file', 'smtp']).optional(),
+    EMAIL_PROVIDER: z.enum(['none', 'file', 'smtp', 'brevo']).optional(),
     /** For "smtp". */
     SMTP_HOST: blankIsUnset(z.string().trim().min(1).max(253).default('smtp.gmail.com')),
     /** For "smtp": 465 is encrypted from the start; other ports must upgrade (usually 587). */
@@ -73,7 +74,12 @@ export const envSchema = z
     SMTP_USER: blankIsUnset(z.string().trim().min(1).max(254).optional()),
     /** For "smtp": for Gmail an "app password". A secret: keep it out of Git and logs. */
     SMTP_PASSWORD: blankIsUnset(z.string().min(1).max(500).optional()),
-    /** For "smtp": the sender, such as "DevAPI Studio <no-reply@example.com>". Default: SMTP_USER. */
+    /** For "brevo": the API key. A secret: keep it out of Git and logs. */
+    BREVO_API_KEY: blankIsUnset(z.string().min(1).max(500).optional()),
+    /**
+     * The sender, such as "DevAPI Studio <no-reply@example.com>". With "smtp" the default is
+     * SMTP_USER. With "brevo" it is required, and the address must be a sender set up in Brevo.
+     */
     EMAIL_FROM: blankIsUnset(z.string().trim().min(3).max(200).optional()),
     /** Where "file" writes messages. */
     EMAIL_OUTBOX_DIR: z.string().min(1).default('.outbox'),
@@ -215,6 +221,22 @@ export const envSchema = z
           code: 'custom',
           path: ['EMAIL_FROM'],
           message: 'EMAIL_FROM is required when SMTP_USER is not an email address.',
+        });
+      }
+    }
+    if (provider === 'brevo') {
+      if (!values.BREVO_API_KEY) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['BREVO_API_KEY'],
+          message: 'BREVO_API_KEY is required when EMAIL_PROVIDER is "brevo".',
+        });
+      }
+      if (!values.EMAIL_FROM || !values.EMAIL_FROM.includes('@')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['EMAIL_FROM'],
+          message: 'EMAIL_FROM with a sender address is required when EMAIL_PROVIDER is "brevo".',
         });
       }
     }

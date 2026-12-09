@@ -28,6 +28,8 @@ export const REDACT_PATHS = [
   'ENCRYPTION_KEY',
   'SMTP_PASSWORD',
   '*.SMTP_PASSWORD',
+  'BREVO_API_KEY',
+  '*.BREVO_API_KEY',
   '*.ENCRYPTION_KEY',
   '*.ENCRYPTION_OLD_KEYS',
   '*.encryptionKey',

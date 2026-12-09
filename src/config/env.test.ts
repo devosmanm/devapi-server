@@ -214,6 +214,40 @@ describe('parseEnv: the encryption key', () => {
   });
 });
 
+describe('parseEnv: sending mail through Brevo', () => {
+  const BREVO = {
+    ...VALID,
+    NODE_ENV: 'production',
+    EMAIL_PROVIDER: 'brevo',
+    BREVO_API_KEY: 'xkeysib-test',
+    EMAIL_FROM: 'DevAPI Studio <no-reply@example.com>',
+  };
+
+  it('needs the key and a sender address, and asks for address confirmation by default', () => {
+    const env = parseEnv(BREVO);
+    expect(env.EMAIL_PROVIDER).toBe('brevo');
+    expect(env.REQUIRE_VERIFIED_EMAIL).toBe(true);
+    expect(() => parseEnv({ ...BREVO, BREVO_API_KEY: '' })).toThrowError(/BREVO_API_KEY/);
+    expect(() => parseEnv({ ...BREVO, EMAIL_FROM: '' })).toThrowError(/EMAIL_FROM/);
+    expect(() => parseEnv({ ...BREVO, EMAIL_FROM: 'DevAPI Studio' })).toThrowError(/EMAIL_FROM/);
+  });
+
+  it('lets confirmation be switched off, and does not need SMTP settings', () => {
+    expect(parseEnv({ ...BREVO, REQUIRE_VERIFIED_EMAIL: 'false' }).REQUIRE_VERIFIED_EMAIL).toBe(
+      false,
+    );
+    expect(parseEnv(BREVO).SMTP_USER).toBeUndefined();
+  });
+
+  it('does not repeat the key in an error', () => {
+    try {
+      parseEnv({ ...BREVO, EMAIL_FROM: '' });
+    } catch (error) {
+      expect(String(error)).not.toContain('xkeysib-test');
+    }
+  });
+});
+
 describe('parseEnv: the free trial of sending', () => {
   it('is off by default, with the accepted limits and approved sites', () => {
     const env = parseEnv(VALID);

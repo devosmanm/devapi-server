@@ -84,6 +84,83 @@ export function createSmtpMailer(options: {
   };
 }
 
+const BREVO_SEND_URL = 'https://api.brevo.com/v3/smtp/email';
+// Brevo's limit for the name shown next to a sender.
+const BREVO_NAME_MAX = 70;
+
+/** Splits `Name <address>` (or a bare address) into the two parts Brevo wants. */
+export function parseSender(from: string): { email: string; name?: string } {
+  const match = /^\s*(.*?)\s*<\s*([^<>\s]+)\s*>\s*$/.exec(from);
+  if (!match) return { email: from.trim() };
+  const email = match[2] ?? '';
+  const name = (match[1] ?? '').replace(/^"(.*)"$/, '$1').trim();
+  return name === '' ? { email } : { email, name: name.slice(0, BREVO_NAME_MAX) };
+}
+
+const escapeHtml = (text: string) =>
+  text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\n/g, '<br>');
+
+// Brevo's error answer holds a short machine code (`invalid_parameter`) and a readable sentence.
+// The sentence can quote what was sent, so only a code of plain lowercase letters is ever kept.
+function brevoReason(status: number, body: unknown): string {
+  const code = (body as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[a-z_]{3,40}$/.test(code) ? code : `http_${status}`;
+}
+
+/**
+ * Sends through Brevo's web API (https://developers.brevo.com/reference/send-transac-email). It
+ * uses an ordinary HTTPS request, so it works on hosts that block the mail (SMTP) ports. The
+ * address is fixed: nothing a visitor types can change where the key or a message is sent.
+ */
+export function createBrevoMailer(options: {
+  apiKey: string;
+  /** `Name <address>` or an address. It must be a sender set up in the Brevo account. */
+  from: string;
+  /** Tests only. */
+  fetch?: typeof fetch;
+  /** Tests only. */
+  url?: string;
+}): Mailer {
+  const doFetch = options.fetch ?? fetch;
+  const sender = parseSender(options.from);
+  return {
+    async send(message) {
+      let response: Response;
+      try {
+        response = await doFetch(options.url ?? BREVO_SEND_URL, {
+          method: 'POST',
+          headers: {
+            'api-key': options.apiKey,
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          body: JSON.stringify({
+            sender,
+            // An object in a list, so the address is never read as several addresses.
+            to: [{ email: message.to }],
+            subject: message.subject,
+            textContent: message.text,
+            htmlContent: message.html ?? `<p>${escapeHtml(message.text)}</p>`,
+          }),
+          redirect: 'error', // the key must never follow a redirect to another address
+          signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+        });
+      } catch (error) {
+        const reason =
+          (error as { name?: unknown } | null)?.name === 'TimeoutError' ? 'timeout' : 'network';
+        throw new EmailError(`The mail service could not be reached (${reason}).`, reason);
+      }
+      if (response.ok) {
+        await response.body?.cancel();
+        return;
+      }
+      const body: unknown = await response.json().catch(() => null);
+      const reason = brevoReason(response.status, body);
+      throw new EmailError(`The mail service did not accept the message (${reason}).`, reason);
+    },
+  };
+}
+
 /** Development only: each message becomes a JSON file, so links can be followed without mail. */
 export function createFileMailer(directory: string): Mailer {
   return {
@@ -99,8 +176,9 @@ export function createFileMailer(directory: string): Mailer {
 
 /** Null when mail is turned off. The settings were validated at startup. */
 export function createMailerFromEnv(env: {
-  EMAIL_PROVIDER: 'none' | 'file' | 'smtp';
+  EMAIL_PROVIDER: 'none' | 'file' | 'smtp' | 'brevo';
   EMAIL_FROM?: string | undefined;
+  BREVO_API_KEY?: string | undefined;
   SMTP_HOST: string;
   SMTP_PORT: number;
   SMTP_USER?: string | undefined;
@@ -116,6 +194,13 @@ export function createMailerFromEnv(env: {
       password: env.SMTP_PASSWORD as string,
       // Gmail sends from the signed-in address whatever is written here.
       from: env.EMAIL_FROM ?? `DevAPI Studio <${user}>`,
+    });
+  }
+  if (env.EMAIL_PROVIDER === 'brevo') {
+    // Both were required at startup when the provider is "brevo".
+    return createBrevoMailer({
+      apiKey: env.BREVO_API_KEY as string,
+      from: env.EMAIL_FROM as string,
     });
   }
   if (env.EMAIL_PROVIDER === 'file') return createFileMailer(env.EMAIL_OUTBOX_DIR);

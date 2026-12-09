@@ -21,6 +21,15 @@ const HELP: Record<string, string> = {
   ETIMEDOUT: 'The mail server did not answer. Your network or host may block this port.',
   ESOCKET: 'The connection failed. Check SMTP_HOST and SMTP_PORT; some hosts block these ports.',
   ECONNECTION: 'Could not connect. Check SMTP_HOST and SMTP_PORT; some hosts block these ports.',
+  unauthorized: 'Brevo refused the API key. Check BREVO_API_KEY.',
+  invalid_parameter:
+    'Brevo refused the message. Check that EMAIL_FROM is a sender you set up in Brevo.',
+  permission_denied: 'Brevo refused this account to send. Check the account is active.',
+  http_401: 'Brevo refused the API key. Check BREVO_API_KEY.',
+  http_403: 'Brevo refused the request. Check the account, the sender and any allowed-IP setting.',
+  http_429: 'Brevo says too many messages were sent. Wait and try again.',
+  network: 'Brevo could not be reached. Check the internet connection.',
+  timeout: 'Brevo did not answer in time. Try again.',
 };
 
 const mailer = createMailerFromEnv(env);
