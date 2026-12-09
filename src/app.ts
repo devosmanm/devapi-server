@@ -24,6 +24,8 @@ import { createConcurrencyLimiter } from './modules/execution/concurrency-limite
 import { createExecutionService } from './modules/execution/execution.service.js';
 import { createExecutionRouter } from './modules/execution/execution.routes.js';
 import { perInstanceShare } from './modules/execution/instance-share.js';
+import { createTrialGate } from './modules/execution/trial-gate.js';
+import type { TrialGate } from './modules/execution/trial.js';
 import { recordRun } from './modules/history/history.service.js';
 import { environmentsRouter } from './modules/environments/environments.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
@@ -57,6 +59,8 @@ export type AppOptions = {
   trustProxyHops?: number;
   /** Tests only: overrides individual execution settings that normally come from the environment. */
   executionSettings?: Partial<ExecutionSettings>;
+  /** Tests only: the free trial, instead of the one the environment asks for (null: none). */
+  trial?: TrialGate | null;
 };
 
 type ExecutionSettings = {
@@ -123,6 +127,22 @@ export function createApp(options: AppOptions = {}): express.Express {
   // share so the whole deployment stays within them (see instance-share.ts).
   const exec = { ...executionSettingsFromEnv(), ...options.executionSettings };
   const share = (limit: number) => perInstanceShare(limit, exec.instanceCount);
+  // The free trial for a public demo: a short window, a few requests, approved test sites only.
+  const trial =
+    options.trial !== undefined
+      ? options.trial
+      : env.EXECUTION_TRIAL_ENABLED
+        ? createTrialGate({
+            settings: {
+              minutes: env.EXECUTION_TRIAL_MINUTES,
+              maxRequests: env.EXECUTION_TRIAL_MAX_REQUESTS,
+              dailyLimit: env.EXECUTION_TRIAL_DAILY_LIMIT,
+              hosts: env.EXECUTION_TRIAL_HOSTS,
+            },
+            fullAccessEmails: env.EXECUTION_FULL_ACCESS_EMAILS,
+            emailOf: accounts.emailOf,
+          })
+        : null;
   const executionService = createExecutionService({
     httpClient:
       options.httpClient ??
@@ -140,6 +160,7 @@ export function createApp(options: AppOptions = {}): express.Express {
     enabled: options.executionEnabled ?? env.EXECUTION_ENABLED,
     recordRun,
     maySend: accounts.maySend,
+    ...(trial ? { trial } : {}),
   });
 
   // Everything below belongs to one workspace. The URL's workspace ID is only a selector:

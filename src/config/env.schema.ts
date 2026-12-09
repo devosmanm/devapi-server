@@ -10,6 +10,7 @@ import {
   MAX_RESPONSE_BYTES,
   MAX_TIMEOUT_MS,
 } from '../shared/limits.js';
+import { DEFAULT_TRIAL_HOSTS, parseEmailList, parseHostList } from '../shared/allow-lists.js';
 import { DEFAULT_ALLOWED_PORTS, parsePortList } from '../shared/ports.js';
 
 /** A line left empty in a settings file ("SMTP_USER=") means the same as no line at all. */
@@ -151,6 +152,27 @@ export const envSchema = z
      */
     EXECUTION_INSTANCE_COUNT: z.coerce.number().int().min(1).max(100).default(1),
 
+    // ---- Free trial of sending (for a public demo; see docs/threat-model-execution.md) -------
+    /**
+     * Limits sending to a short trial per account, to approved test sites only. Accounts named in
+     * EXECUTION_FULL_ACCESS_EMAILS are not limited. Off by default. In production, turning
+     * sending on (EXECUTION_ENABLED) is refused unless this is on too.
+     */
+    EXECUTION_TRIAL_ENABLED: z.enum(['true', 'false']).optional(),
+    /** How long a trial lasts, counted from the account's first request. Used once per account. */
+    EXECUTION_TRIAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
+    /** Requests one account may send during its trial. */
+    EXECUTION_TRIAL_MAX_REQUESTS: z.coerce.number().int().min(1).max(1000).default(20),
+    /** Trial requests for all accounts together in any 24 hours. Stops many throwaway accounts. */
+    EXECUTION_TRIAL_DAILY_LIMIT: z.coerce.number().int().min(1).max(100_000).default(500),
+    /** The only sites a trial account may reach, comma separated host names. */
+    EXECUTION_TRIAL_HOSTS: z.string().default(DEFAULT_TRIAL_HOSTS.join(',')),
+    /**
+     * Accounts that are not limited by the trial, comma separated. List only addresses that
+     * ALREADY have an account: anyone could otherwise register a listed address first.
+     */
+    EXECUTION_FULL_ACCESS_EMAILS: z.string().default(''),
+
     // ---- Request history (sanitized: no headers, bodies or query strings are ever stored) ----
     /** Newest runs kept per user in each workspace. Older ones are deleted when a new run is saved. */
     HISTORY_MAX_PER_USER: z.coerce.number().int().min(1).max(5_000).default(HISTORY_MAX_PER_USER),
@@ -211,6 +233,35 @@ export const envSchema = z
       }
     }
 
+    const hosts = parseHostList('EXECUTION_TRIAL_HOSTS', values.EXECUTION_TRIAL_HOSTS);
+    if (!hosts.ok) {
+      for (const message of hosts.problems) {
+        ctx.addIssue({ code: 'custom', path: ['EXECUTION_TRIAL_HOSTS'], message });
+      }
+    }
+    const emails = parseEmailList(
+      'EXECUTION_FULL_ACCESS_EMAILS',
+      values.EXECUTION_FULL_ACCESS_EMAILS,
+    );
+    if (!emails.ok) {
+      for (const message of emails.problems) {
+        ctx.addIssue({ code: 'custom', path: ['EXECUTION_FULL_ACCESS_EMAILS'], message });
+      }
+    }
+    // A public server must never send requests for everybody (threat model, section 7).
+    if (
+      values.NODE_ENV === 'production' &&
+      values.EXECUTION_ENABLED === 'true' &&
+      values.EXECUTION_TRIAL_ENABLED !== 'true'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['EXECUTION_ENABLED'],
+        message:
+          'In production, sending requests needs EXECUTION_TRIAL_ENABLED=true (see docs/threat-model-execution.md, section 7).',
+      });
+    }
+
     if (values.EXECUTION_DEFAULT_TIMEOUT_MS > values.EXECUTION_MAX_TIMEOUT_MS) {
       ctx.addIssue({
         code: 'custom',
@@ -221,8 +272,17 @@ export const envSchema = z
   })
   .transform((values) => {
     const ports = parsePortList(values.EXECUTION_ALLOWED_PORTS);
+    const hosts = parseHostList('EXECUTION_TRIAL_HOSTS', values.EXECUTION_TRIAL_HOSTS);
+    const emails = parseEmailList(
+      'EXECUTION_FULL_ACCESS_EMAILS',
+      values.EXECUTION_FULL_ACCESS_EMAILS,
+    );
     return {
       ...values,
+      EXECUTION_TRIAL_ENABLED: values.EXECUTION_TRIAL_ENABLED === 'true',
+      // Already validated above, so these branches only narrow the types.
+      EXECUTION_TRIAL_HOSTS: hosts.ok ? hosts.values : [...DEFAULT_TRIAL_HOSTS],
+      EXECUTION_FULL_ACCESS_EMAILS: emails.ok ? emails.values : [],
       EMAIL_PROVIDER: emailProvider(values),
       // Google shows app passwords in groups of four; the spaces are not part of it.
       SMTP_PASSWORD:

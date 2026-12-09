@@ -11,6 +11,7 @@ import type { ExecutionResultDto } from './execution.types.js';
 import { prepareRequest } from './prepare-request.js';
 import { describeBody } from './response-body.js';
 import { redactResponseHeaders } from './response-headers.js';
+import { isTrialHost, trialDestinationError, type TrialGate } from './trial.js';
 
 /** The limits that apply to every execution. Built from validated server configuration. */
 export type ExecutionLimits = {
@@ -30,6 +31,11 @@ export type ExecutionDeps = {
   recordRun: HistoryRecorder;
   /** When given, answers whether this user's account may send yet (address confirmation). */
   maySend?: (userId: string) => Promise<boolean>;
+  /**
+   * The free trial for a public demo. When given, every account that is not listed as full access
+   * is limited to a short window, a few requests and approved test sites, with no redirects.
+   */
+  trial?: TrialGate;
 };
 
 type ExecuteArgs = {
@@ -39,6 +45,15 @@ type ExecuteArgs = {
   /** Aborted when the caller goes away, so the outbound request is stopped too. */
   signal: AbortSignal;
 };
+
+/** The host of an address, or an empty text when it cannot be read (which no list contains). */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+}
 
 // Only the kind of error is logged: its message could echo values from the query that failed.
 function errorName(err: unknown): string {
@@ -109,6 +124,9 @@ export function createExecutionService(deps: ExecutionDeps) {
       );
     }
 
+    // Decided from the verified session's account, before anything is read or decrypted.
+    const trial = deps.trial && !(await deps.trial.isFullAccess(userId)) ? deps.trial : null;
+
     // Take a slot BEFORE touching any stored credential, so a refused call never decrypts anything.
     const release = deps.limiter.acquire(userId);
     if (!release) {
@@ -141,6 +159,15 @@ export function createExecutionService(deps: ExecutionDeps) {
         timeouts: { defaultMs: deps.limits.defaultTimeoutMs, maxMs: deps.limits.maxTimeoutMs },
       });
 
+      // A trial account reaches approved test sites only. This is checked on the final address
+      // (after variables), before the request is counted against the trial.
+      if (trial) {
+        if (!isTrialHost(hostOf(prepared.url), trial.settings.hosts)) {
+          throw trialDestinationError(trial.settings);
+        }
+        await trial.consume(userId);
+      }
+
       result = await deps.httpClient.execute(
         {
           method: prepared.method,
@@ -153,7 +180,9 @@ export function createExecutionService(deps: ExecutionDeps) {
         {
           timeoutMs: prepared.timeoutMs,
           maxResponseBytes: deps.limits.maxResponseBytes,
-          maxRedirects: deps.limits.maxRedirects,
+          // No redirects in a trial: an approved site must not be able to send the request on to
+          // another one. The 3xx answer is shown as it is.
+          maxRedirects: trial ? 0 : deps.limits.maxRedirects,
         },
         signal,
       );

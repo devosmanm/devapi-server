@@ -27,8 +27,14 @@ describe('parseEnv', () => {
   });
 
   it('lets request sending be set explicitly, and rejects anything but true or false', () => {
+    // In production it is only accepted together with the free trial (see the trial tests below).
     expect(
-      parseEnv({ ...VALID, NODE_ENV: 'production', EXECUTION_ENABLED: 'true' }).EXECUTION_ENABLED,
+      parseEnv({
+        ...VALID,
+        NODE_ENV: 'production',
+        EXECUTION_ENABLED: 'true',
+        EXECUTION_TRIAL_ENABLED: 'true',
+      }).EXECUTION_ENABLED,
     ).toBe(true);
     expect(
       parseEnv({ ...VALID, NODE_ENV: 'development', EXECUTION_ENABLED: 'false' }).EXECUTION_ENABLED,
@@ -205,6 +211,75 @@ describe('parseEnv: the encryption key', () => {
       expect(String(error)).not.toContain(KEY.slice(0, 30));
       expect(String(error)).not.toContain(oldKey);
     }
+  });
+});
+
+describe('parseEnv: the free trial of sending', () => {
+  it('is off by default, with the accepted limits and approved sites', () => {
+    const env = parseEnv(VALID);
+    expect(env).toMatchObject({
+      EXECUTION_TRIAL_ENABLED: false,
+      EXECUTION_TRIAL_MINUTES: 15,
+      EXECUTION_TRIAL_MAX_REQUESTS: 20,
+      EXECUTION_TRIAL_DAILY_LIMIT: 500,
+      EXECUTION_FULL_ACCESS_EMAILS: [],
+    });
+    expect(env.EXECUTION_TRIAL_HOSTS).toEqual([
+      'jsonplaceholder.typicode.com',
+      'httpbin.org',
+      'postman-echo.com',
+    ]);
+  });
+
+  it('reads the lists, lowercased', () => {
+    const env = parseEnv({
+      ...VALID,
+      EXECUTION_TRIAL_ENABLED: 'true',
+      EXECUTION_TRIAL_HOSTS: 'Example.com, api.example.org',
+      EXECUTION_FULL_ACCESS_EMAILS: 'Owner@Example.com',
+    });
+    expect(env.EXECUTION_TRIAL_ENABLED).toBe(true);
+    expect(env.EXECUTION_TRIAL_HOSTS).toEqual(['example.com', 'api.example.org']);
+    expect(env.EXECUTION_FULL_ACCESS_EMAILS).toEqual(['owner@example.com']);
+  });
+
+  it('rejects a list that is not host names or addresses, without repeating it', () => {
+    expect(() => parseEnv({ ...VALID, EXECUTION_TRIAL_HOSTS: '127.0.0.1' })).toThrowError(
+      /EXECUTION_TRIAL_HOSTS/,
+    );
+    expect(() =>
+      parseEnv({ ...VALID, EXECUTION_FULL_ACCESS_EMAILS: 'not-an-address' }),
+    ).toThrowError(/EXECUTION_FULL_ACCESS_EMAILS/);
+    try {
+      parseEnv({ ...VALID, EXECUTION_FULL_ACCESS_EMAILS: 'not-an-address' });
+    } catch (error) {
+      expect(String(error)).not.toContain('not-an-address');
+    }
+  });
+
+  it('rejects limits outside their range', () => {
+    for (const bad of [
+      { EXECUTION_TRIAL_MINUTES: '0' },
+      { EXECUTION_TRIAL_MINUTES: '1441' },
+      { EXECUTION_TRIAL_MAX_REQUESTS: '0' },
+      { EXECUTION_TRIAL_DAILY_LIMIT: '0' },
+    ]) {
+      expect(() => parseEnv({ ...VALID, ...bad })).toThrowError();
+    }
+  });
+
+  it('refuses to send requests for everybody on a production server', () => {
+    const production = { ...VALID, NODE_ENV: 'production', EXECUTION_ENABLED: 'true' };
+    expect(() => parseEnv(production)).toThrowError(/EXECUTION_TRIAL_ENABLED/);
+    expect(() => parseEnv({ ...production, EXECUTION_TRIAL_ENABLED: 'false' })).toThrowError(
+      /EXECUTION_TRIAL_ENABLED/,
+    );
+    expect(parseEnv({ ...production, EXECUTION_TRIAL_ENABLED: 'true' }).EXECUTION_ENABLED).toBe(
+      true,
+    );
+    // Sending left off, or a development machine, is not affected.
+    expect(parseEnv({ ...VALID, NODE_ENV: 'production' }).EXECUTION_ENABLED).toBe(false);
+    expect(parseEnv({ ...VALID, NODE_ENV: 'development' }).EXECUTION_ENABLED).toBe(true);
   });
 });
 

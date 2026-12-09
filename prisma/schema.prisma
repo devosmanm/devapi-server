@@ -34,6 +34,7 @@ model User {
   accountTokens     AccountToken[]
   signInChallenges  SignInChallenge[]
   recoveryCodes     RecoveryCode[]
+  executionTrial    ExecutionTrial?
 }
 
 enum AccountTokenPurpose {
@@ -370,4 +371,18 @@ model RecoveryCode {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, codeHash])
+}
+
+// One free trial of sending requests per account, for a public demo (see
+// docs/threat-model-execution.md). The row is created by the account's first request and never
+// reset, so a trial cannot be renewed. Deleted together with the account.
+model ExecutionTrial {
+  userId    String   @id @db.Uuid
+  startedAt DateTime @default(now())
+  sendCount Int      @default(0)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The server-wide daily limit adds up the trials that started in the last 24 hours.
+  @@index([startedAt])
 }

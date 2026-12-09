@@ -195,6 +195,12 @@ export function createAccountService(deps: {
       }, TRANSACTION_OPTIONS);
     },
 
+    /** The account's address (stored lowercase), or null when the account no longer exists. */
+    emailOf: async (userId: string): Promise<string | null> => {
+      const user = await findAccountById(userId);
+      return user?.email ?? null;
+    },
+
     /** Whether this account may send requests yet. */
     maySend: async (userId: string): Promise<boolean> => {
       if (!deps.requireVerifiedEmail) return true;
