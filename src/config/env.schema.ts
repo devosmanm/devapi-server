@@ -160,14 +160,14 @@ export const envSchema = z
 
     // ---- Free trial of sending (for a public demo; see docs/threat-model-execution.md) -------
     /**
-     * Limits sending to a short trial per account, to approved test sites only. Accounts named in
+     * Limits sending to a short daily trial per account, to approved test sites only. Accounts named in
      * EXECUTION_FULL_ACCESS_EMAILS are not limited. Off by default. In production, turning
      * sending on (EXECUTION_ENABLED) is refused unless this is on too.
      */
     EXECUTION_TRIAL_ENABLED: z.enum(['true', 'false']).optional(),
-    /** How long a trial lasts, counted from the account's first request. Used once per account. */
+    /** How long a trial window lasts, counted from the account's first request of the UTC day. Renews every day. */
     EXECUTION_TRIAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
-    /** Requests one account may send during its trial. */
+    /** Requests one account may send per UTC day (the same number again every day). */
     EXECUTION_TRIAL_MAX_REQUESTS: z.coerce.number().int().min(1).max(1000).default(20),
     /** Trial requests for all accounts together in any 24 hours. Stops many throwaway accounts. */
     EXECUTION_TRIAL_DAILY_LIMIT: z.coerce.number().int().min(1).max(100_000).default(500),

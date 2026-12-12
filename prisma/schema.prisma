@@ -373,9 +373,11 @@ model RecoveryCode {
   @@unique([userId, codeHash])
 }
 
-// One free trial of sending requests per account, for a public demo (see
-// docs/threat-model-execution.md). The row is created by the account's first request and never
-// reset, so a trial cannot be renewed. Deleted together with the account.
+// The free trial of sending requests, one row per account, for a public demo (see
+// docs/threat-model-execution.md). The row is created by the account's first request. The trial is
+// daily: the account's first request on a later UTC day renews the same row in place (new
+// startedAt, sendCount 1), so each day starts with the same allowance. Deleted together with the
+// account.
 model ExecutionTrial {
   userId    String   @id @db.Uuid
   startedAt DateTime @default(now())

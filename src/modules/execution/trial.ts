@@ -1,13 +1,15 @@
 import { AppError } from '../../shared/errors/app-error.js';
 
 // The free trial of sending requests, for a public demo (docs/threat-model-execution.md).
-// Each account gets one short window, a small number of requests, and only approved test sites.
-// This file holds the rules only; the counting is stored by trial.repository.ts.
+// Each account gets a short window and a small number of requests per day, and only approved test
+// sites. A day is a calendar day in UTC: the allowance starts again for an account's first request
+// on a later UTC day (00:00 UTC), with the same numbers. This file holds the rules only; the
+// counting is stored by trial.repository.ts.
 
 export type TrialSettings = {
-  /** How long the window lasts after the account's first request. Used once per account. */
+  /** How long the window lasts after the account's first request of the UTC day. */
   minutes: number;
-  /** Requests one account may send inside its window. */
+  /** Requests one account may send per UTC day, inside its window. */
   maxRequests: number;
   /** Trial requests for all accounts together in any 24 hours. */
   dailyLimit: number;
@@ -15,7 +17,7 @@ export type TrialSettings = {
   hosts: readonly string[];
 };
 
-/** What the database holds about one account's trial. Null: it has not started. */
+/** What the database holds about one account's trial for the current UTC day. Null: not started today. */
 export type TrialState = { startedAt: Date; sendCount: number } | null;
 
 /** What the execution service needs to apply the trial. Absent: no trial, every account is equal. */
@@ -28,6 +30,21 @@ export type TrialGate = {
 };
 
 const MINUTE_MS = 60 * 1000;
+
+/** 00:00:00.000 UTC of the calendar day that contains `date`. */
+export function utcDayStart(date: Date): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+}
+
+/**
+ * The stored trial row counts only for the UTC day it started on. A row from an earlier day is
+ * ignored (null), so the account's first request today starts a fresh window and count. The row
+ * itself is renewed by the repository; nothing is deleted.
+ */
+export function currentTrialState(stored: TrialState, now: Date): TrialState {
+  if (!stored) return null;
+  return stored.startedAt.getTime() < utcDayStart(now).getTime() ? null : stored;
+}
 
 function hostName(hostname: string): string {
   return hostname.toLowerCase().replace(/\.$/, '');
@@ -49,7 +66,8 @@ export function trialDestinationError(settings: TrialSettings): AppError {
 /**
  * Decides whether one more request may be counted. Throws the error to show when it may not.
  * The account's own window and count are checked first, so the message matches what the person
- * has actually used; the server-wide daily limit comes last.
+ * has actually used; the server-wide daily limit comes last. `state` is today's state, from
+ * currentTrialState(): null when the account has not sent anything yet today.
  */
 export function assertTrialAllows(args: {
   now: Date;
@@ -64,14 +82,14 @@ export function assertTrialAllows(args: {
       throw new AppError(
         403,
         'TRIAL_ENDED',
-        `Your free trial of sending requests (${settings.minutes} minutes) has ended. The rest of the app keeps working.`,
+        `Your free trial window for today (${settings.minutes} minutes) has ended. It starts again tomorrow (00:00 UTC). The rest of the app keeps working.`,
       );
     }
     if (state.sendCount >= settings.maxRequests) {
       throw new AppError(
         429,
         'TRIAL_LIMIT',
-        `You have used all ${settings.maxRequests} requests of the free trial.`,
+        `You have used all ${settings.maxRequests} trial requests for today. They start again tomorrow (00:00 UTC).`,
       );
     }
   }

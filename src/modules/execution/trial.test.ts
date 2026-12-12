@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   assertTrialAllows,
+  currentTrialState,
   isTrialHost,
   trialDestinationError,
+  utcDayStart,
   type TrialSettings,
 } from './trial.js';
 
@@ -70,7 +72,7 @@ describe('assertTrialAllows', () => {
     ).toBeNull();
   });
 
-  it('ends the trial when the window is over, even with requests left', () => {
+  it("ends today's window when it is over, even with requests left, and says it renews tomorrow", () => {
     const error = refusal({
       now: minutesLater(15),
       state: { startedAt: START, sendCount: 1 },
@@ -78,9 +80,12 @@ describe('assertTrialAllows', () => {
       settings: SETTINGS,
     });
     expect(error).toMatchObject({ status: 403, code: 'TRIAL_ENDED' });
+    expect((error as Error).message).toBe(
+      'Your free trial window for today (15 minutes) has ended. It starts again tomorrow (00:00 UTC). The rest of the app keeps working.',
+    );
   });
 
-  it('refuses a request beyond the count', () => {
+  it("refuses a request beyond today's count and says it renews tomorrow", () => {
     const error = refusal({
       now: minutesLater(1),
       state: { startedAt: START, sendCount: 20 },
@@ -88,6 +93,9 @@ describe('assertTrialAllows', () => {
       settings: SETTINGS,
     });
     expect(error).toMatchObject({ status: 429, code: 'TRIAL_LIMIT' });
+    expect((error as Error).message).toBe(
+      'You have used all 20 trial requests for today. They start again tomorrow (00:00 UTC).',
+    );
   });
 
   it('says "ended" rather than "limit" when both are true', () => {
@@ -114,5 +122,52 @@ describe('assertTrialAllows', () => {
       settings: SETTINGS,
     });
     expect(error).toMatchObject({ code: 'TRIAL_FULL' });
+  });
+});
+
+describe('utcDayStart', () => {
+  it('is 00:00:00.000 UTC of the same calendar day, whatever the time of day', () => {
+    for (const time of ['00:00:00.000', '10:30:15.250', '23:59:59.999']) {
+      expect(utcDayStart(new Date(`2026-12-09T${time}Z`)).toISOString()).toBe(
+        '2026-12-09T00:00:00.000Z',
+      );
+    }
+  });
+
+  it('follows UTC, not the time zone of the server', () => {
+    // 23:30 on 9 December in UTC-5 is already 10 December in UTC.
+    expect(utcDayStart(new Date('2026-12-09T23:30:00-05:00')).toISOString()).toBe(
+      '2026-12-10T00:00:00.000Z',
+    );
+  });
+});
+
+describe('currentTrialState: the trial renews every UTC day', () => {
+  const stored = { startedAt: new Date('2026-12-09T23:50:00.000Z'), sendCount: 20 };
+
+  it('has nothing for an account that has not started', () => {
+    expect(currentTrialState(null, START)).toBeNull();
+  });
+
+  it('keeps the stored row for the rest of the day it started on', () => {
+    expect(currentTrialState(stored, new Date('2026-12-09T23:59:59.999Z'))).toBe(stored);
+    expect(currentTrialState(stored, new Date('2026-12-09T23:50:00.000Z'))).toBe(stored);
+  });
+
+  it('ignores a row from an earlier day from 00:00:00.000 UTC on, even a minute old', () => {
+    expect(currentTrialState(stored, new Date('2026-12-10T00:00:00.000Z'))).toBeNull();
+    expect(currentTrialState(stored, new Date('2026-12-10T09:00:00.000Z'))).toBeNull();
+    expect(currentTrialState(stored, new Date('2027-01-05T00:00:00.000Z'))).toBeNull();
+  });
+
+  it('gives the same allowance again: today with no state, the full count is allowed', () => {
+    const today = new Date('2026-12-10T08:00:00.000Z');
+    const state = currentTrialState(stored, today);
+    expect(refusal({ now: today, state, dailyTotal: 0, settings: SETTINGS })).toBeNull();
+  });
+
+  it('does not renew early because of a start time slightly ahead of the clock', () => {
+    const ahead = { startedAt: new Date('2026-12-09T10:00:01.000Z'), sendCount: 3 };
+    expect(currentTrialState(ahead, new Date('2026-12-09T10:00:00.000Z'))).toBe(ahead);
   });
 });
